@@ -1,21 +1,21 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, signOut, updatePassword, updateEmail } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, getDoc, setDoc, addDoc, collection, query, where, orderBy, onSnapshot, serverTimestamp, runTransaction, updateDoc, deleteDoc, getDocs } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getStorage, ref, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 
 // Firebase-Konfiguration aus Firebase Console > Projekteinstellungen > Deine Apps hier einsetzen.
 const firebaseConfig = {
-  apiKey: "AIzaSyDn0kz2lelg7bOvjL7uwsbpDx4Y--kDwD4",
-  authDomain: "blue-chat2027.firebaseapp.com",
-  projectId: "blue-chat2027",
-  storageBucket: "blue-chat2027.firebasestorage.app",
-  messagingSenderId: "685981047806",
-  appId: "1:685981047806:web:687c6dbad3ce132b68feaf",
+  apiKey: "DEIN_API_KEY",
+  authDomain: "DEIN_PROJEKT.firebaseapp.com",
+  projectId: "DEIN_PROJEKT",
+  storageBucket: "DEIN_PROJEKT.appspot.com",
+  messagingSenderId: "DEINE_SENDER_ID",
+  appId: "DEINE_APP_ID"
 };
 const app = initializeApp(firebaseConfig), auth = getAuth(app), db = getFirestore(app), storage = getStorage(app);
 const $ = id => document.getElementById(id);
 let me=null, activeGroup=null, activeRole=null, stopGroups=null, stopMessages=null, stopRequests=null, groupsCache=[];
-const usernameEmail = name => `${name.toLowerCase().replace(/[^a-z0-9._-]/g,"") || "user"}@kuba-chat.invalid`;
+const usernameKey = name => name.toLowerCase().trim().replace(/[^a-z0-9._-]/g, "");
 const show = (id,on=true)=>$(id).classList.toggle("hidden",!on);
 function notice(msg){$("notice").textContent=msg;$("notice").style.display="block";setTimeout(()=>$("notice").style.display="none",3600)}
 function safeName(s){return String(s||"").replace(/[<>]/g,"").trim()}
@@ -23,30 +23,83 @@ function code12(){const chars="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";let s="";for(le
 function dateText(ts){return ts?.toDate ? ts.toDate().toLocaleString("de-DE",{dateStyle:"short",timeStyle:"short"}) : "gerade eben"}
 
 $("registerBtn").onclick=async()=>{
-  const name=safeName($("username").value), pass=$("password").value;
-  if(name.length<2||name.length>24||pass.length<6)return notice("Name: 2–24 Zeichen. Passwort: mindestens 6 Zeichen.");
-  const email=usernameEmail(name);
+  const email=$("email").value.trim(), pass=$("password").value;
+  if(!email||pass.length<6)return notice("Bitte eine gültige E-Mail und ein Passwort mit mindestens 6 Zeichen eingeben.");
   try{
-    const usernameRef=doc(db,"usernames",email);
-    await runTransaction(db,async tx=>{const snap=await tx.get(usernameRef);if(snap.exists())throw new Error("Dieser Name ist bereits vergeben.");tx.set(usernameRef,{reserved:true});});
     const cred=await createUserWithEmailAndPassword(auth,email,pass);
-    await setDoc(doc(db,"users",cred.user.uid),{name,createdAt:serverTimestamp()});
-    await setDoc(usernameRef,{uid:cred.user.uid,name});
-    notice("Konto erstellt!");
-  }catch(e){notice(e.message||"Registrierung fehlgeschlagen.");}
+    await setDoc(doc(db,"users",cred.user.uid),{name:"Mitglied",email,photoURL:"",createdAt:serverTimestamp()});
+    notice("Konto erstellt! Lege jetzt deinen Benutzernamen fest.");
+    setTimeout(()=>show("settingsPanel",true),500);
+  }catch(e){notice(e.code==="auth/email-already-in-use"?"Diese E-Mail-Adresse ist bereits registriert.":e.message||"Registrierung fehlgeschlagen.");}
 };
 $("loginBtn").onclick=async()=>{
-  const name=safeName($("username").value), pass=$("password").value;
-  if(!name||pass.length<6)return notice("Bitte Name und Passwort (mindestens 6 Zeichen) eingeben.");
-  try{await signInWithEmailAndPassword(auth,usernameEmail(name),pass)}catch(e){notice("Anmeldung fehlgeschlagen. Name oder Passwort prüfen.");}
+  const email=$("email").value.trim(), pass=$("password").value;
+  if(!email||!pass)return notice("Bitte E-Mail-Adresse und Passwort eingeben.");
+  try{await signInWithEmailAndPassword(auth,email,pass)}catch(e){notice("Anmeldung fehlgeschlagen. E-Mail oder Passwort prüfen.");}
 };
 $("logoutBtn").onclick=()=>signOut(auth);
-
+$("settingsBtn").onclick=()=>show("settingsPanel", $("settingsPanel").classList.contains("hidden"));
+$("saveProfileBtn").onclick=async()=>{
+  const name=safeName($("newUsername").value), key=usernameKey(name);
+  if(name.length<2||name.length>24||!key)return notice("Benutzername muss 2–24 Zeichen lang sein.");
+  try{
+    const userRef=doc(db,"users",me.uid), oldKey=usernameKey(me.name||"");
+    await runTransaction(db,async tx=>{
+      const newRef=doc(db,"usernames",key), snap=await tx.get(newRef);
+      if(snap.exists()&&snap.data().uid!==me.uid)throw new Error("Dieser Benutzername ist bereits vergeben.");
+      tx.set(newRef,{uid:me.uid,name});
+      if(oldKey&&oldKey!==key)tx.delete(doc(db,"usernames",oldKey));
+      tx.update(userRef,{name});
+    });
+    me.name=name;
+    await updateGroupMemberNames(name);
+    notice("Benutzername gespeichert.");
+  }catch(e){notice(e.message||"Benutzername konnte nicht gespeichert werden.");}
+};
+async function updateGroupMemberNames(name){
+  for(const g of groupsCache){
+    const memberRef=doc(db,"groups",g.id,"members",me.uid);
+    try{await updateDoc(memberRef,{name});}catch(_){}
+  }
+}
+$("savePasswordBtn").onclick=async()=>{
+  const pass=$("newPassword").value;
+  if(pass.length<6)return notice("Das neue Passwort muss mindestens 6 Zeichen haben.");
+  try{await updatePassword(auth.currentUser,pass);$("newPassword").value="";notice("Passwort geändert.");}
+  catch(e){notice(e.code==="auth/requires-recent-login"?"Bitte abmelden und erneut anmelden, bevor du dein Passwort änderst.":e.message);}
+};
+$("saveEmailBtn").onclick=async()=>{
+  const email=$("newEmail").value.trim();
+  if(!email)return notice("Bitte eine neue E-Mail-Adresse eingeben.");
+  try{await updateEmail(auth.currentUser,email);await updateDoc(doc(db,"users",me.uid),{email});notice("E-Mail-Adresse geändert.");}
+  catch(e){notice(e.code==="auth/requires-recent-login"?"Bitte erneut anmelden, bevor du deine E-Mail änderst.":e.message);}
+};
+$("avatarInput").onchange=async e=>{
+  const file=e.target.files[0];e.target.value="";
+  if(!file)return;
+  if(!file.type.startsWith("image/")||file.size>5*1024*1024)return notice("Bitte ein Bild bis maximal 5 MB auswählen.");
+  try{
+    const r=ref(storage,`profile/${me.uid}/avatar`);
+    await uploadBytes(r,file,{contentType:file.type});
+    const url=await getDownloadURL(r);
+    await updateDoc(doc(db,"users",me.uid),{photoURL:url});
+    me.photoURL=url;renderCurrentProfile();notice("Profilbild aktualisiert.");
+  }catch(err){notice(err.message||"Profilbild konnte nicht hochgeladen werden.");}
+};
+function renderCurrentProfile(){
+  $("profileName").textContent=me?.name||"Mitglied";
+  $("profileEmail").textContent=auth.currentUser?.email||"";
+  $("profileAvatar").src=me?.photoURL||"";
+  $("profileAvatar").classList.toggle("hidden",!me?.photoURL);
+  $("avatarPlaceholder").classList.toggle("hidden",!!me?.photoURL);
+  $("newUsername").value=me?.name||"";
+  $("newEmail").value=auth.currentUser?.email||"";
+}
 onAuthStateChanged(auth,async user=>{
   me=user;
-  show("authView",!user);show("appView",!!user);show("logoutBtn",!!user);
-  if(user){const u=await getDoc(doc(db,"users",user.uid));me.name=u.exists()?u.data().name:"Mitglied";listenGroups();}
-  else{if(stopGroups)stopGroups();if(stopMessages)stopMessages();if(stopRequests)stopRequests();activeGroup=null;}
+  show("authView",!user);show("appView",!!user);show("logoutBtn",!!user);show("settingsBtn",!!user);
+  if(user){const u=await getDoc(doc(db,"users",user.uid));const data=u.exists()?u.data():{};me.name=data.name||"Mitglied";me.photoURL=data.photoURL||"";listenGroups();renderCurrentProfile();}
+  else{if(stopGroups)stopGroups();if(stopMessages)stopMessages();if(stopRequests)stopRequests();activeGroup=null;show("settingsPanel",false);}
 });
 
 function listenGroups(){
@@ -93,7 +146,9 @@ async function openGroup(id){
 function closeChat(){activeGroup=null;if(stopMessages)stopMessages();show("chatView",false);show("emptyChat",true);renderGroups()}
 function renderMessage(m){
   const el=document.createElement("div");el.className="message"+(m.uid===me.uid?" mine":"");
-  const meta=document.createElement("div");meta.className="meta";meta.textContent=`${m.name||"Mitglied"} · ${dateText(m.createdAt)}`;el.append(meta);
+  const meta=document.createElement("div");meta.className="meta";
+  if(m.photoURL){const avatar=document.createElement("img");avatar.className="message-avatar";avatar.src=m.photoURL;avatar.alt="";meta.append(avatar);}
+  const who=document.createElement("span");who.textContent=`${m.name||"Mitglied"} · ${dateText(m.createdAt)}`;meta.append(who);el.append(meta);
   if(m.text){const p=document.createElement("p");p.textContent=m.text;el.append(p)}
   if(m.url&&m.type==="image"){const img=document.createElement("img");img.src=m.url;img.alt="Geteiltes Foto";el.append(img)}
   if(m.url&&m.type==="audio"){const audio=document.createElement("audio");audio.controls=true;audio.src=m.url;el.append(audio)}
@@ -101,7 +156,7 @@ function renderMessage(m){
 }
 $("messageForm").onsubmit=async e=>{
   e.preventDefault();const text=$("messageInput").value.trim();if(!text||!activeGroup)return;
-  try{await addDoc(collection(db,"groups",activeGroup,"messages"),{uid:me.uid,name:me.name,text,type:"text",createdAt:serverTimestamp()});$("messageInput").value=""}catch(e){notice(e.message)}
+  try{await addDoc(collection(db,"groups",activeGroup,"messages"),{uid:me.uid,name:me.name,photoURL:me.photoURL||"",text,type:"text",createdAt:serverTimestamp()});$("messageInput").value=""}catch(e){notice(e.message)}
 };
 async function uploadMedia(file,type){
   if(!file||!activeGroup)return;
@@ -110,7 +165,7 @@ async function uploadMedia(file,type){
   try{
     const path=`groups/${activeGroup}/${me.uid}/${Date.now()}_${file.name.replace(/[^a-zA-Z0-9._-]/g,"_")}`;
     const r=ref(storage,path);await uploadBytes(r,file);const url=await getDownloadURL(r);
-    await addDoc(collection(db,"groups",activeGroup,"messages"),{uid:me.uid,name:me.name,type,url,fileName:file.name,createdAt:serverTimestamp()});
+    await addDoc(collection(db,"groups",activeGroup,"messages"),{uid:me.uid,name:me.name,photoURL:me.photoURL||"",type,url,fileName:file.name,createdAt:serverTimestamp()});
     notice(type==="image"?"Foto gesendet.":"Audio gesendet.");
   }catch(e){notice(e.message)}
 }

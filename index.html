@@ -3,23 +3,33 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Blue ⚡ – Gruppenchat</title>
+  <title>Kuba Chat – Gruppenchat</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <div class="shell">
-    <header><div class="brand">● Blue Chat ⚡</div><button id="logoutBtn" class="ghost hidden">Abmelden</button></header>
+    <header><div class="brand">● Kuba Chat</div><div class="header-actions"><button id="settingsBtn" class="ghost hidden">⚙ Einstellungen</button><button id="logoutBtn" class="ghost hidden">Abmelden</button></div></header>
     <main>
       <section id="authView" class="panel auth">
         <h1>Willkommen 👋</h1>
         <p>Erstelle ein Konto oder melde dich an.</p>
-        <label>Name<input id="username" autocomplete="username" maxlength="24" placeholder="Dein Name"></label>
+        <label>E-Mail-Adresse<input id="email" type="email" autocomplete="email" placeholder="name@beispiel.de" required></label>
         <label>Passwort<input id="password" type="password" autocomplete="current-password" minlength="6" placeholder="Mindestens 6 Zeichen"></label>
         <div class="actions"><button id="registerBtn">Konto erstellen</button><button id="loginBtn" class="secondary">Anmelden</button></div>
-        <p class="hint">Du brauchst für den Gruppenbeitritt einen Einladungscode.</p>
+        <p class="hint">Nach der Registrierung kannst du deinen Benutzernamen und dein Profilbild einstellen.</p>
       </section>
 
       <section id="appView" class="hidden">
+        <section id="settingsPanel" class="panel settings-panel hidden">
+          <div class="settings-heading"><h2>Dein Profil & Einstellungen</h2><div class="profile-summary"><img id="profileAvatar" class="profile-avatar hidden" alt="Profilbild"><div id="avatarPlaceholder" class="avatar-placeholder">👤</div><div><strong id="profileName">Mitglied</strong><div id="profileEmail" class="hint"></div></div></div></div>
+          <div class="settings-grid">
+            <div><label>Profilbild ändern<input id="avatarInput" type="file" accept="image/*"></label><p class="hint">Bilddatei, maximal 5 MB.</p></div>
+            <div><label>Benutzername<input id="newUsername" maxlength="24" placeholder="Dein Benutzername"></label><button id="saveProfileBtn">Benutzername speichern</button></div>
+            <div><label>Neues Passwort<input id="newPassword" type="password" minlength="6" placeholder="Mindestens 6 Zeichen"></label><button id="savePasswordBtn">Passwort ändern</button></div>
+            <div><label>Neue E-Mail-Adresse<input id="newEmail" type="email" placeholder="name@beispiel.de"></label><button id="saveEmailBtn">E-Mail ändern</button></div>
+          </div>
+          <p class="hint">Aus Sicherheitsgründen kann Firebase bei Änderungen von E-Mail oder Passwort eine erneute Anmeldung verlangen.</p>
+        </section>
         <div class="columns">
           <aside class="panel sidebar">
             <h2>Deine Gruppen</h2>
