@@ -1,5 +1,6 @@
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+
 import {
   getAuth,
   createUserWithEmailAndPassword,
@@ -7,7 +8,9 @@ import {
   onAuthStateChanged,
   signOut,
   updatePassword,
-  updateEmail
+  updateEmail,
+  sendEmailVerification,
+  reload
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
 import {
@@ -35,7 +38,10 @@ import {
   getDownloadURL
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 
-// Firebase-Konfiguration
+// ==========================================
+// FIREBASE KONFIGURATION
+// ==========================================
+
 const firebaseConfig = {
   apiKey: "AIzaSyDn0kz2lelg7bOvjL7uwsbpDx4Y--kDwD4",
   authDomain: "blue-chat2027.firebaseapp.com",
@@ -46,34 +52,57 @@ const firebaseConfig = {
   measurementId: "G-LJVJWF4QR2"
 };
 
-// Firebase starten
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const storage = getStorage(app);
+
+// ==========================================
+// VARIABLEN
+// ==========================================
 
 const $ = id => document.getElementById(id);
 
 let me = null;
 let activeGroup = null;
 let activeRole = null;
+
 let stopGroups = null;
 let stopMessages = null;
 let stopRequests = null;
+
 let groupsCache = [];
+
+let authActionInProgress = false;
+let handlingUid = null;
+
+// ==========================================
+// HILFSFUNKTIONEN
+// ==========================================
 
 const usernameKey = name =>
   name.toLowerCase().trim().replace(/[^a-z0-9._-]/g, "");
 
-const show = (id, on = true) =>
-  $(id).classList.toggle("hidden", !on);
+const show = (id, on = true) => {
+  const element = $(id);
+  if (element) {
+    element.classList.toggle("hidden", !on);
+  }
+};
 
 function notice(msg) {
-  $("notice").textContent = msg;
-  $("notice").style.display = "block";
+  const element = $("notice");
+  if (!element) {
+    alert(msg);
+    return;
+  }
+
+  element.textContent = msg;
+  element.style.display = "block";
+
   setTimeout(() => {
-    $("notice").style.display = "none";
-  }, 3600);
+    element.style.display = "none";
+  }, 4500);
 }
 
 function safeName(s) {
@@ -83,9 +112,11 @@ function safeName(s) {
 function code12() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let s = "";
+
   for (let i = 0; i < 12; i++) {
     s += chars[Math.floor(Math.random() * chars.length)];
   }
+
   return s;
 }
 
@@ -98,16 +129,45 @@ function dateText(ts) {
     : "gerade eben";
 }
 
+// ==========================================
+// BENUTZERDOKUMENT SICHERSTELLEN
+// ==========================================
+
+async function ensureUserDocument(user) {
+  const userRef = doc(db, "users", user.uid);
+  const snapshot = await getDoc(userRef);
+
+  if (!snapshot.exists()) {
+    await setDoc(userRef, {
+      name: "Mitglied",
+      email: user.email || "",
+      photoURL: "",
+      createdAt: serverTimestamp()
+    });
+  }
+
+  const updated = await getDoc(userRef);
+
+  return updated.data() || {};
+}
+
+// ==========================================
 // REGISTRIERUNG
+// ==========================================
+
 $("registerBtn").onclick = async () => {
   const email = $("email").value.trim();
   const pass = $("password").value;
 
-  if (!email || pass.length < 6) {
-    return notice(
-      "Bitte eine gültige E-Mail und ein Passwort mit mindestens 6 Zeichen eingeben."
-    );
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return notice("Bitte eine gültige E-Mail-Adresse eingeben.");
   }
+
+  if (pass.length < 6) {
+    return notice("Das Passwort muss mindestens 6 Zeichen haben.");
+  }
+
+  authActionInProgress = true;
 
   try {
     const cred = await createUserWithEmailAndPassword(
@@ -118,25 +178,44 @@ $("registerBtn").onclick = async () => {
 
     await setDoc(doc(db, "users", cred.user.uid), {
       name: "Mitglied",
-      email,
+      email: email,
       photoURL: "",
       createdAt: serverTimestamp()
-    });
+    }, { merge: true });
 
-    notice("Konto erstellt! Lege jetzt deinen Benutzernamen fest.");
+    await sendEmailVerification(cred.user);
 
-    setTimeout(() => show("settingsPanel", true), 500);
+    await signOut(auth);
+
+    handlingUid = null;
+    resetSessionUI();
+
+    notice(
+      "Konto erstellt! Wir haben dir eine Bestätigungs-E-Mail geschickt. Bitte bestätige deine E-Mail-Adresse."
+    );
 
   } catch (e) {
-    notice(
-      e.code === "auth/email-already-in-use"
-        ? "Diese E-Mail-Adresse ist bereits registriert."
-        : e.message || "Registrierung fehlgeschlagen."
-    );
+    console.error(e);
+
+    const messages = {
+      "auth/email-already-in-use": "Diese E-Mail-Adresse ist bereits registriert.",
+      "auth/invalid-email": "Diese E-Mail-Adresse ist ungültig.",
+      "auth/weak-password": "Das Passwort ist zu schwach.",
+      "auth/operation-not-allowed": "E-Mail-/Passwort-Anmeldung ist in Firebase nicht aktiviert.",
+      "auth/network-request-failed": "Netzwerkfehler. Bitte Internetverbindung prüfen."
+    };
+
+    notice(messages[e.code] || e.message || "Registrierung fehlgeschlagen.");
+
+  } finally {
+    authActionInProgress = false;
   }
 };
 
+// ==========================================
 // ANMELDUNG
+// ==========================================
+
 $("loginBtn").onclick = async () => {
   const email = $("email").value.trim();
   const pass = $("password").value;
@@ -145,17 +224,76 @@ $("loginBtn").onclick = async () => {
     return notice("Bitte E-Mail-Adresse und Passwort eingeben.");
   }
 
+  authActionInProgress = true;
+
   try {
-    await signInWithEmailAndPassword(auth, email, pass);
+    const cred = await signInWithEmailAndPassword(
+      auth,
+      email,
+      pass
+    );
+
+    await reload(cred.user);
+
+    if (!cred.user.emailVerified) {
+      try {
+        await sendEmailVerification(cred.user);
+      } catch (e) {
+        console.warn("Verifizierungs-E-Mail:", e);
+      }
+
+      await signOut(auth);
+      handlingUid = null;
+      resetSessionUI();
+
+      authActionInProgress = false;
+
+      return notice(
+        "Deine E-Mail ist noch nicht bestätigt. Wir haben dir erneut einen Bestätigungslink geschickt. Bitte prüfe auch deinen Spam-Ordner."
+      );
+    }
+
+    authActionInProgress = false;
+
+    await loadUserSession(cred.user);
+
+    notice("Erfolgreich angemeldet!");
+
   } catch (e) {
-    notice("Anmeldung fehlgeschlagen. E-Mail oder Passwort prüfen.");
+    console.error(e);
+
+    const messages = {
+      "auth/invalid-credential": "E-Mail oder Passwort ist falsch.",
+      "auth/user-not-found": "Dieses Konto existiert nicht.",
+      "auth/wrong-password": "Das Passwort ist falsch.",
+      "auth/too-many-requests": "Zu viele Versuche. Bitte später erneut versuchen.",
+      "auth/network-request-failed": "Keine Internetverbindung."
+    };
+
+    notice(messages[e.code] || e.message || "Anmeldung fehlgeschlagen.");
+
+  } finally {
+    authActionInProgress = false;
   }
 };
 
+// ==========================================
 // ABMELDUNG
-$("logoutBtn").onclick = () => signOut(auth);
+// ==========================================
 
-// EINSTELLUNGEN ÖFFNEN
+$("logoutBtn").onclick = async () => {
+  try {
+    await signOut(auth);
+    notice("Du wurdest abgemeldet.");
+  } catch (e) {
+    notice(e.message);
+  }
+};
+
+// ==========================================
+// EINSTELLUNGEN
+// ==========================================
+
 $("settingsBtn").onclick = () => {
   show(
     "settingsPanel",
@@ -163,8 +301,13 @@ $("settingsBtn").onclick = () => {
   );
 };
 
+// ==========================================
 // BENUTZERNAME ÄNDERN
+// ==========================================
+
 $("saveProfileBtn").onclick = async () => {
+  if (!me) return;
+
   const name = safeName($("newUsername").value);
   const key = usernameKey(name);
 
@@ -193,37 +336,54 @@ $("saveProfileBtn").onclick = async () => {
         tx.delete(doc(db, "usernames", oldKey));
       }
 
-      tx.update(userRef, { name });
+      tx.set(userRef, {
+        name,
+        email: auth.currentUser.email,
+        photoURL: me.photoURL || ""
+      }, { merge: true });
     });
 
     me.name = name;
+
     await updateGroupMemberNames(name);
 
-    notice("Benutzername gespeichert.");
+    renderCurrentProfile();
+
+    notice("Benutzername erfolgreich gespeichert.");
 
   } catch (e) {
+    console.error(e);
     notice(e.message || "Benutzername konnte nicht gespeichert werden.");
   }
 };
 
+// ==========================================
 // BENUTZERNAME IN GRUPPEN AKTUALISIEREN
+// ==========================================
+
 async function updateGroupMemberNames(name) {
   for (const g of groupsCache) {
-    const memberRef = doc(
-      db,
-      "groups",
-      g.id,
-      "members",
-      me.uid
-    );
-
     try {
+      const memberRef = doc(
+        db,
+        "groups",
+        g.id,
+        "members",
+        me.uid
+      );
+
       await updateDoc(memberRef, { name });
-    } catch (_) {}
+
+    } catch (e) {
+      console.warn("Gruppenname konnte nicht aktualisiert werden:", e);
+    }
   }
 }
 
+// ==========================================
 // PASSWORT ÄNDERN
+// ==========================================
+
 $("savePasswordBtn").onclick = async () => {
   const pass = $("newPassword").value;
 
@@ -235,49 +395,64 @@ $("savePasswordBtn").onclick = async () => {
     await updatePassword(auth.currentUser, pass);
 
     $("newPassword").value = "";
-    notice("Passwort geändert.");
+
+    notice("Passwort erfolgreich geändert.");
 
   } catch (e) {
     notice(
       e.code === "auth/requires-recent-login"
-        ? "Bitte abmelden und erneut anmelden, bevor du dein Passwort änderst."
+        ? "Bitte melde dich erneut an und ändere danach dein Passwort."
         : e.message
     );
   }
 };
 
+// ==========================================
 // E-MAIL ÄNDERN
+// ==========================================
+
 $("saveEmailBtn").onclick = async () => {
   const email = $("newEmail").value.trim();
 
-  if (!email) {
-    return notice("Bitte eine neue E-Mail-Adresse eingeben.");
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return notice("Bitte eine gültige neue E-Mail-Adresse eingeben.");
   }
 
   try {
     await updateEmail(auth.currentUser, email);
 
-    await updateDoc(doc(db, "users", me.uid), {
-      email
-    });
+    await sendEmailVerification(auth.currentUser);
 
-    notice("E-Mail-Adresse geändert.");
+    await setDoc(doc(db, "users", me.uid), {
+      email,
+      emailVerified: false
+    }, { merge: true });
+
+    await signOut(auth);
+
+    handlingUid = null;
+    resetSessionUI();
+
+    notice("Neue E-Mail gespeichert. Bitte bestätige deine neue E-Mail-Adresse und melde dich danach erneut an.");
 
   } catch (e) {
     notice(
       e.code === "auth/requires-recent-login"
-        ? "Bitte erneut anmelden, bevor du deine E-Mail änderst."
+        ? "Bitte melde dich erneut an, bevor du deine E-Mail änderst."
         : e.message
     );
   }
 };
 
+// ==========================================
 // PROFILBILD HOCHLADEN
+// ==========================================
+
 $("avatarInput").onchange = async e => {
   const file = e.target.files[0];
   e.target.value = "";
 
-  if (!file) return;
+  if (!file || !me) return;
 
   if (
     !file.type.startsWith("image/") ||
@@ -287,79 +462,190 @@ $("avatarInput").onchange = async e => {
   }
 
   try {
-    const r = ref(storage, `profile/${me.uid}/avatar`);
+    const imageRef = ref(
+      storage,
+      `profile/${me.uid}/avatar`
+    );
 
-    await uploadBytes(r, file, {
+    await uploadBytes(imageRef, file, {
       contentType: file.type
     });
 
-    const url = await getDownloadURL(r);
+    const url = await getDownloadURL(imageRef);
 
-    await updateDoc(doc(db, "users", me.uid), {
+    await setDoc(doc(db, "users", me.uid), {
       photoURL: url
-    });
+    }, { merge: true });
 
     me.photoURL = url;
 
     renderCurrentProfile();
-    notice("Profilbild aktualisiert.");
 
-  } catch (err) {
-    notice(err.message || "Profilbild konnte nicht hochgeladen werden.");
+    notice("Profilbild erfolgreich aktualisiert.");
+
+  } catch (e) {
+    console.error(e);
+    notice(e.message || "Profilbild konnte nicht hochgeladen werden.");
   }
 };
 
+// ==========================================
 // PROFIL ANZEIGEN
+// ==========================================
+
 function renderCurrentProfile() {
-  $("profileName").textContent = me?.name || "Mitglied";
-  $("profileEmail").textContent = auth.currentUser?.email || "";
+  if (!me) return;
 
-  $("profileAvatar").src = me?.photoURL || "";
+  if ($("profileName")) {
+    $("profileName").textContent = me.name || "Mitglied";
+  }
 
-  $("profileAvatar").classList.toggle(
-    "hidden",
-    !me?.photoURL
-  );
+  if ($("profileEmail")) {
+    $("profileEmail").textContent =
+      auth.currentUser?.email || "";
+  }
 
-  $("avatarPlaceholder").classList.toggle(
-    "hidden",
-    !!me?.photoURL
-  );
+  if ($("profileAvatar")) {
+    $("profileAvatar").src = me.photoURL || "";
+    $("profileAvatar").classList.toggle(
+      "hidden",
+      !me.photoURL
+    );
+  }
 
-  $("newUsername").value = me?.name || "";
-  $("newEmail").value = auth.currentUser?.email || "";
+  if ($("avatarPlaceholder")) {
+    $("avatarPlaceholder").classList.toggle(
+      "hidden",
+      !!me.photoURL
+    );
+  }
+
+  if ($("newUsername")) {
+    $("newUsername").value = me.name || "";
+  }
+
+  if ($("newEmail")) {
+    $("newEmail").value =
+      auth.currentUser?.email || "";
+  }
 }
 
-// LOGIN-STATUS ÜBERWACHEN
-onAuthStateChanged(auth, async user => {
-  me = user;
+// ==========================================
+// BENUTZERSESSION LADEN
+// ==========================================
 
-  show("authView", !user);
-  show("appView", !!user);
-  show("logoutBtn", !!user);
-  show("settingsBtn", !!user);
+async function loadUserSession(user) {
+  if (!user) return;
 
-  if (user) {
-    const u = await getDoc(doc(db, "users", user.uid));
-    const data = u.exists() ? u.data() : {};
+  if (handlingUid === user.uid) return;
 
+  handlingUid = user.uid;
+
+  try {
+    const data = await ensureUserDocument(user);
+
+    me = user;
     me.name = data.name || "Mitglied";
     me.photoURL = data.photoURL || "";
+
+    show("authView", false);
+    show("appView", true);
+    show("logoutBtn", true);
+    show("settingsBtn", true);
 
     listenGroups();
     renderCurrentProfile();
 
-  } else {
-    if (stopGroups) stopGroups();
-    if (stopMessages) stopMessages();
-    if (stopRequests) stopRequests();
+  } catch (e) {
+    console.error(e);
 
-    activeGroup = null;
-    show("settingsPanel", false);
+    handlingUid = null;
+
+    notice(
+      "Dein Profil konnte nicht geladen werden: " + e.message
+    );
+  }
+}
+
+// ==========================================
+// SESSION ZURÜCKSETZEN
+// ==========================================
+
+function resetSessionUI() {
+  me = null;
+  activeGroup = null;
+  activeRole = null;
+
+  if (stopGroups) {
+    stopGroups();
+    stopGroups = null;
+  }
+
+  if (stopMessages) {
+    stopMessages();
+    stopMessages = null;
+  }
+
+  if (stopRequests) {
+    stopRequests();
+    stopRequests = null;
+  }
+
+  groupsCache = [];
+
+  show("authView", true);
+  show("appView", false);
+  show("logoutBtn", false);
+  show("settingsBtn", false);
+  show("settingsPanel", false);
+  show("chatView", false);
+  show("emptyChat", true);
+
+  if ($("groupList")) {
+    $("groupList").innerHTML = "";
+  }
+}
+
+// ==========================================
+// LOGIN-STATUS ÜBERWACHEN
+// ==========================================
+
+onAuthStateChanged(auth, async user => {
+  if (authActionInProgress) return;
+
+  if (user) {
+    try {
+      await reload(user);
+
+      if (!user.emailVerified) {
+        await signOut(auth);
+        handlingUid = null;
+        resetSessionUI();
+
+        notice(
+          "Bitte bestätige zuerst deine E-Mail-Adresse."
+        );
+
+        return;
+      }
+
+      await loadUserSession(user);
+
+    } catch (e) {
+      console.error(e);
+      notice("Anmeldung konnte nicht überprüft werden.");
+    }
+
+  } else {
+    handlingUid = null;
+    resetSessionUI();
   }
 });
 
+// ==========================================
 // GRUPPEN LADEN
+// ==========================================
+
 function listenGroups() {
   if (stopGroups) stopGroups();
 
@@ -368,7 +654,8 @@ function listenGroups() {
       collection(db, "groups"),
       where("memberIds", "array-contains", me.uid)
     ),
-    async snap => {
+
+    snap => {
       groupsCache = snap.docs.map(d => ({
         id: d.id,
         ...d.data()
@@ -383,12 +670,18 @@ function listenGroups() {
         closeChat();
       }
     },
+
     e => notice(e.message)
   );
 }
 
+// ==========================================
 // GRUPPEN ANZEIGEN
+// ==========================================
+
 function renderGroups() {
+  if (!$("groupList")) return;
+
   $("groupList").innerHTML = "";
 
   groupsCache.forEach(g => {
@@ -405,8 +698,13 @@ function renderGroups() {
   });
 }
 
+// ==========================================
 // GRUPPE ERSTELLEN
+// ==========================================
+
 $("createGroupBtn").onclick = async () => {
+  if (!me) return notice("Bitte zuerst anmelden.");
+
   const name = safeName($("newGroupName").value);
 
   if (name.length < 2) {
@@ -435,16 +733,25 @@ $("createGroupBtn").onclick = async () => {
 
     $("newGroupName").value = "";
 
-    openGroup(group.id);
-    notice("Gruppe erstellt.");
+    notice("Gruppe erfolgreich erstellt.");
+
+    await new Promise(resolve => setTimeout(resolve, 300));
+
+    await openGroup(group.id);
 
   } catch (e) {
-    notice(e.message);
+    console.error(e);
+    notice(e.message || "Gruppe konnte nicht erstellt werden.");
   }
 };
 
+// ==========================================
 // GRUPPE BEITRETEN
+// ==========================================
+
 $("joinBtn").onclick = async () => {
+  if (!me) return;
+
   const code = $("inviteInput").value.trim().toUpperCase();
 
   if (!/^[A-Z0-9]{12}$/.test(code)) {
@@ -490,69 +797,90 @@ $("joinBtn").onclick = async () => {
     notice("Beitrittsanfrage gesendet. Warte auf die Admins.");
 
   } catch (e) {
+    console.error(e);
     notice(e.message);
   }
 };
 
+// ==========================================
 // GRUPPE ÖFFNEN
+// ==========================================
+
 async function openGroup(id) {
   activeGroup = id;
 
   const g = groupsCache.find(x => x.id === id);
+
   if (!g) return;
 
-  const m = await getDoc(
-    doc(db, "groups", id, "members", me.uid)
-  );
+  try {
+    const m = await getDoc(
+      doc(db, "groups", id, "members", me.uid)
+    );
 
-  if (!m.exists()) return closeChat();
+    if (!m.exists()) {
+      return closeChat();
+    }
 
-  activeRole = m.data().role;
+    activeRole = m.data().role;
 
-  show("emptyChat", false);
-  show("chatView", true);
+    show("emptyChat", false);
+    show("chatView", true);
 
-  $("chatTitle").textContent = g.name;
+    $("chatTitle").textContent = g.name;
 
-  $("roleLabel").textContent =
-    activeRole === "owner"
-      ? "Gruppenbesitzer"
-      : activeRole === "admin"
-        ? "Administrator"
-        : "Mitglied";
+    $("roleLabel").textContent =
+      activeRole === "owner"
+        ? "Gruppenbesitzer"
+        : activeRole === "admin"
+          ? "Administrator"
+          : "Mitglied";
 
-  show(
-    "adminBtn",
-    activeRole === "owner" || activeRole === "admin"
-  );
+    show(
+      "adminBtn",
+      activeRole === "owner" || activeRole === "admin"
+    );
 
-  renderGroups();
-  renderAdmin();
+    renderGroups();
+    renderAdmin();
 
-  if (stopMessages) stopMessages();
+    if (stopMessages) stopMessages();
 
-  stopMessages = onSnapshot(
-    query(
-      collection(db, "groups", id, "messages"),
-      orderBy("createdAt", "asc")
-    ),
-    snap => {
-      $("messages").innerHTML = "";
+    stopMessages = onSnapshot(
+      query(
+        collection(db, "groups", id, "messages"),
+        orderBy("createdAt", "asc")
+      ),
 
-      snap.forEach(d => renderMessage(d.data()));
+      snap => {
+        $("messages").innerHTML = "";
 
-      $("messages").scrollTop =
-        $("messages").scrollHeight;
-    },
-    e => notice(e.message)
-  );
+        snap.forEach(d => renderMessage(d.data()));
+
+        $("messages").scrollTop =
+          $("messages").scrollHeight;
+      },
+
+      e => notice(e.message)
+    );
+
+  } catch (e) {
+    console.error(e);
+    notice(e.message);
+  }
 }
 
+// ==========================================
 // CHAT SCHLIESSEN
+// ==========================================
+
 function closeChat() {
   activeGroup = null;
 
-  if (stopMessages) stopMessages();
+  if (stopMessages) {
+    stopMessages();
+    stopMessages = null;
+  }
 
   show("chatView", false);
   show("emptyChat", true);
@@ -560,7 +888,10 @@ function closeChat() {
   renderGroups();
 }
 
+// ==========================================
 // NACHRICHT ANZEIGEN
+// ==========================================
+
 function renderMessage(m) {
   const el = document.createElement("div");
 
@@ -575,7 +906,7 @@ function renderMessage(m) {
 
     avatar.className = "message-avatar";
     avatar.src = m.photoURL;
-    avatar.alt = "";
+    avatar.alt = "Profilbild";
 
     meta.append(avatar);
   }
@@ -590,6 +921,7 @@ function renderMessage(m) {
 
   if (m.text) {
     const p = document.createElement("p");
+
     p.textContent = m.text;
     el.append(p);
   }
@@ -615,13 +947,16 @@ function renderMessage(m) {
   $("messages").append(el);
 }
 
+// ==========================================
 // TEXTNACHRICHT SENDEN
+// ==========================================
+
 $("messageForm").onsubmit = async e => {
   e.preventDefault();
 
   const text = $("messageInput").value.trim();
 
-  if (!text || !activeGroup) return;
+  if (!text || !activeGroup || !me) return;
 
   try {
     await addDoc(
@@ -643,9 +978,12 @@ $("messageForm").onsubmit = async e => {
   }
 };
 
+// ==========================================
 // FOTO UND AUDIO HOCHLADEN
+// ==========================================
+
 async function uploadMedia(file, type) {
-  if (!file || !activeGroup) return;
+  if (!file || !activeGroup || !me) return;
 
   const max =
     type === "image"
@@ -691,6 +1029,7 @@ async function uploadMedia(file, type) {
     );
 
   } catch (e) {
+    console.error(e);
     notice(e.message);
   }
 }
@@ -705,7 +1044,10 @@ $("audioInput").onchange = e => {
   e.target.value = "";
 };
 
+// ==========================================
 // ADMIN-BEREICH ÖFFNEN
+// ==========================================
+
 $("adminBtn").onclick = () => {
   show(
     "adminPanel",
@@ -713,9 +1055,13 @@ $("adminBtn").onclick = () => {
   );
 };
 
+// ==========================================
 // ADMIN-BEREICH ANZEIGEN
+// ==========================================
+
 async function renderAdmin() {
   const panel = $("adminPanel");
+
   panel.innerHTML = "";
 
   if (!(activeRole === "owner" || activeRole === "admin")) {
@@ -732,31 +1078,38 @@ async function renderAdmin() {
   codeText.className = "hint";
 
   make.onclick = async () => {
-    if (activeRole !== "owner" && activeRole !== "admin") {
-      return;
+    try {
+      if (activeRole !== "owner" && activeRole !== "admin") {
+        return;
+      }
+
+      const code = code12();
+
+      await setDoc(doc(db, "invites", code), {
+        groupId: activeGroup,
+        createdBy: me.uid,
+        createdAt: serverTimestamp()
+      });
+
+      codeText.textContent = code;
+
+      const copy = document.createElement("button");
+      copy.className = "secondary";
+      copy.textContent = "Kopieren";
+
+      copy.onclick = () => {
+        navigator.clipboard.writeText(code)
+          .then(() => notice("Code kopiert."))
+          .catch(() => notice("Kopieren nicht möglich."));
+      };
+
+      inviteRow.append(copy);
+
+      notice("Einladungscode erstellt.");
+
+    } catch (e) {
+      notice(e.message);
     }
-
-    const code = code12();
-
-    await setDoc(doc(db, "invites", code), {
-      groupId: activeGroup,
-      createdBy: me.uid,
-      createdAt: serverTimestamp()
-    });
-
-    codeText.textContent = code;
-
-    const copy = document.createElement("button");
-    copy.className = "secondary";
-    copy.textContent = "Kopieren";
-
-    copy.onclick = () => {
-      navigator.clipboard.writeText(code)
-        .then(() => notice("Code kopiert."));
-    };
-
-    inviteRow.append(copy);
-    notice("Einladungscode erstellt.");
   };
 
   inviteRow.append(make, codeText);
@@ -772,8 +1125,10 @@ async function renderAdmin() {
 
   if (requests.empty) {
     const small = document.createElement("span");
+
     small.className = "hint";
     small.textContent = "Keine offenen Anfragen.";
+
     panel.append(small);
   }
 
@@ -790,32 +1145,38 @@ async function renderAdmin() {
     accept.textContent = "Annehmen";
 
     accept.onclick = async () => {
-      const g = await getDoc(
-        doc(db, "groups", activeGroup)
-      );
+      try {
+        const g = await getDoc(
+          doc(db, "groups", activeGroup)
+        );
 
-      const ids = g.data().memberIds || [];
+        const ids = g.data().memberIds || [];
 
-      await setDoc(
-        doc(db, "groups", activeGroup, "members", s.id),
-        {
-          name: d.name,
-          role: "member",
-          joinedAt: serverTimestamp()
-        }
-      );
+        await setDoc(
+          doc(db, "groups", activeGroup, "members", s.id),
+          {
+            name: d.name,
+            role: "member",
+            joinedAt: serverTimestamp()
+          }
+        );
 
-      await updateDoc(
-        doc(db, "groups", activeGroup),
-        {
-          memberIds: [...new Set([...ids, s.id])]
-        }
-      );
+        await updateDoc(
+          doc(db, "groups", activeGroup),
+          {
+            memberIds: [...new Set([...ids, s.id])]
+          }
+        );
 
-      await deleteDoc(s.ref);
+        await deleteDoc(s.ref);
 
-      renderAdmin();
-      notice("Mitglied aufgenommen.");
+        renderAdmin();
+
+        notice("Mitglied aufgenommen.");
+
+      } catch (e) {
+        notice(e.message);
+      }
     };
 
     const decline = document.createElement("button");
@@ -823,8 +1184,12 @@ async function renderAdmin() {
     decline.textContent = "Ablehnen";
 
     decline.onclick = async () => {
-      await deleteDoc(s.ref);
-      renderAdmin();
+      try {
+        await deleteDoc(s.ref);
+        renderAdmin();
+      } catch (e) {
+        notice(e.message);
+      }
     };
 
     row.append(label, accept, decline);
@@ -903,8 +1268,12 @@ async function renderAdmin() {
     un.textContent = "Entsperren";
 
     un.onclick = async () => {
-      await deleteDoc(s.ref);
-      renderAdmin();
+      try {
+        await deleteDoc(s.ref);
+        renderAdmin();
+      } catch (e) {
+        notice(e.message);
+      }
     };
 
     row.append(label, un);
@@ -912,40 +1281,58 @@ async function renderAdmin() {
   });
 }
 
+// ==========================================
 // MITGLIED ENTFERNEN
+// ==========================================
+
 async function removeMember(uid) {
-  const g = await getDoc(
-    doc(db, "groups", activeGroup)
-  );
+  try {
+    const g = await getDoc(
+      doc(db, "groups", activeGroup)
+    );
 
-  await deleteDoc(
-    doc(db, "groups", activeGroup, "members", uid)
-  );
+    await deleteDoc(
+      doc(db, "groups", activeGroup, "members", uid)
+    );
 
-  await updateDoc(
-    doc(db, "groups", activeGroup),
-    {
-      memberIds: (g.data().memberIds || []).filter(
-        x => x !== uid
-      )
-    }
-  );
+    await updateDoc(
+      doc(db, "groups", activeGroup),
+      {
+        memberIds: (g.data().memberIds || []).filter(
+          x => x !== uid
+        )
+      }
+    );
 
-  renderAdmin();
-  notice("Mitglied entfernt.");
+    renderAdmin();
+
+    notice("Mitglied entfernt.");
+
+  } catch (e) {
+    notice(e.message);
+  }
 }
 
+// ==========================================
 // MITGLIED SPERREN
-async function blockMember(uid, name) {
-  await setDoc(
-    doc(db, "groups", activeGroup, "blocked", uid),
-    {
-      name,
-      blockedBy: me.uid,
-      createdAt: serverTimestamp()
-    }
-  );
+// ==========================================
 
-  await removeMember(uid);
-  notice("Person gesperrt.");
+async function blockMember(uid, name) {
+  try {
+    await setDoc(
+      doc(db, "groups", activeGroup, "blocked", uid),
+      {
+        name,
+        blockedBy: me.uid,
+        createdAt: serverTimestamp()
+      }
+    );
+
+    await removeMember(uid);
+
+    notice("Person gesperrt.");
+
+  } catch (e) {
+    notice(e.message);
+  }
 }
