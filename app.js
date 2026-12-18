@@ -5,12 +5,12 @@ import { getStorage, ref, uploadBytes, getDownloadURL } from "https://www.gstati
 
 // Firebase-Konfiguration aus Firebase Console > Projekteinstellungen > Deine Apps hier einsetzen.
 const firebaseConfig = {
-  apiKey: "DEIN_API_KEY",
-  authDomain: "DEIN_PROJEKT.firebaseapp.com",
-  projectId: "DEIN_PROJEKT",
-  storageBucket: "DEIN_PROJEKT.appspot.com",
-  messagingSenderId: "DEINE_SENDER_ID",
-  appId: "DEINE_APP_ID"
+  apiKey: "AIzaSyDn0kz2lelg7bOvjL7uwsbpDx4Y--kDwD4",
+  authDomain: "blue-chat2027.firebaseapp.com",
+  projectId: "blue-chat2027",
+  storageBucket: "blue-chat2027.firebasestorage.app",
+  messagingSenderId: "685981047806",
+  appId: "1:685981047806:web:687c6dbad3ce132b68feaf",
 };
 const app = initializeApp(firebaseConfig), auth = getAuth(app), db = getFirestore(app), storage = getStorage(app);
 const $ = id => document.getElementById(id);
