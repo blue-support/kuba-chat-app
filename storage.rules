@@ -1,0 +1,15 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /groups/{groupId}/{userId}/{fileName} {
+      function isMember(){
+        return request.auth != null &&
+          firestore.exists(/databases/(default)/documents/groups/$(groupId)/members/$(request.auth.uid));
+      }
+      allow read: if isMember();
+      allow write: if isMember() && request.auth.uid == userId
+        && request.resource.size < 20 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*') || request.resource.contentType.matches('audio/.*'));
+    }
+  }
+}

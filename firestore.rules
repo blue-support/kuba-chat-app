@@ -1,0 +1,61 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn(){ return request.auth != null; }
+    function isMember(groupId){
+      return signedIn() && exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+    }
+    function isAdmin(groupId){
+      return isMember(groupId) &&
+        get(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)).data.role in ['owner','admin'];
+    }
+    match /usernames/{key} {
+      allow read: if signedIn();
+      allow create, update: if signedIn();
+    }
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.auth.uid == uid;
+      allow update: if signedIn() && request.auth.uid == uid;
+    }
+    match /invites/{code} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid
+        && isAdmin(request.resource.data.groupId);
+      allow update, delete: if false;
+    }
+    match /groups/{groupId} {
+      allow read: if signedIn() && (resource.data.ownerId == request.auth.uid || request.auth.uid in resource.data.memberIds);
+      allow create: if signedIn() && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.memberIds == [request.auth.uid];
+      allow update: if isAdmin(groupId);
+      allow delete: if signedIn() && resource.data.ownerId == request.auth.uid;
+      match /members/{uid} {
+        allow read: if isMember(groupId);
+        allow create: if signedIn() && (
+          (isAdmin(groupId)) ||
+          (request.auth.uid == uid &&
+           get(/databases/$(database)/documents/groups/$(groupId)).data.ownerId == request.auth.uid &&
+           request.auth.uid in get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds)
+        );
+        allow update, delete: if isAdmin(groupId) && uid != get(/databases/$(database)/documents/groups/$(groupId)).data.ownerId;
+      }
+      match /requests/{uid} {
+        allow create: if signedIn() && request.auth.uid == uid
+          && !exists(/databases/$(database)/documents/groups/$(groupId)/blocked/$(uid));
+        allow read, delete: if isAdmin(groupId) || (signedIn() && request.auth.uid == uid);
+        allow update: if false;
+      }
+      match /blocked/{uid} {
+        allow read: if isAdmin(groupId);
+        allow create, delete: if isAdmin(groupId);
+        allow update: if false;
+      }
+      match /messages/{messageId} {
+        allow read: if isMember(groupId);
+        allow create: if isMember(groupId) && request.resource.data.uid == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+  }
+}

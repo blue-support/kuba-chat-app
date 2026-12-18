@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kuba Chat – Gruppenchat</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="shell">
+    <header><div class="brand">● Kuba Chat</div><button id="logoutBtn" class="ghost hidden">Abmelden</button></header>
+    <main>
+      <section id="authView" class="panel auth">
+        <h1>Willkommen 👋</h1>
+        <p>Erstelle ein Konto oder melde dich an.</p>
+        <label>Name<input id="username" autocomplete="username" maxlength="24" placeholder="Dein Name"></label>
+        <label>Passwort<input id="password" type="password" autocomplete="current-password" minlength="6" placeholder="Mindestens 6 Zeichen"></label>
+        <div class="actions"><button id="registerBtn">Konto erstellen</button><button id="loginBtn" class="secondary">Anmelden</button></div>
+        <p class="hint">Du brauchst für den Gruppenbeitritt einen Einladungscode.</p>
+      </section>
+
+      <section id="appView" class="hidden">
+        <div class="columns">
+          <aside class="panel sidebar">
+            <h2>Deine Gruppen</h2>
+            <div id="groupList" class="group-list"></div>
+            <hr>
+            <h3>Gruppe erstellen</h3>
+            <input id="newGroupName" maxlength="40" placeholder="Gruppenname">
+            <button id="createGroupBtn" class="full">＋ Gruppe erstellen</button>
+            <h3>Gruppe beitreten</h3>
+            <input id="inviteInput" maxlength="12" placeholder="12-stelliger Einladungscode">
+            <button id="joinBtn" class="secondary full">Anfrage senden</button>
+            <p class="hint">Ein Admin muss deine Anfrage annehmen.</p>
+          </aside>
+
+          <section class="panel chat-panel">
+            <div id="emptyChat" class="empty"><div class="big">💬</div><h2>Wähle eine Gruppe</h2><p>Oder erstelle eine neue Gruppe.</p></div>
+            <div id="chatView" class="hidden">
+              <div class="chat-head">
+                <div><h2 id="chatTitle">Gruppe</h2><div id="roleLabel" class="hint"></div></div>
+                <button id="adminBtn" class="secondary hidden">Gruppe verwalten</button>
+              </div>
+              <div id="adminPanel" class="admin-panel hidden"></div>
+              <div id="messages" class="messages"></div>
+              <form id="messageForm" class="composer">
+                <textarea id="messageInput" rows="2" maxlength="4000" placeholder="Nachricht schreiben …"></textarea>
+                <div class="compose-bottom">
+                  <div class="upload-actions">
+                    <label class="file-button">📷 Foto<input id="photoInput" type="file" accept="image/*" hidden></label>
+                    <label class="file-button">🎵 Audio<input id="audioInput" type="file" accept="audio/*" hidden></label>
+                  </div>
+                  <button type="submit">Senden ➤</button>
+                </div>
+              </form>
+            </div>
+          </section>
+        </div>
+      </section>
+      <div id="notice" role="status" aria-live="polite"></div>
+    </main>
+    <footer>Made with <span>❤</span> by Kuba_e45</footer>
+  </div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
